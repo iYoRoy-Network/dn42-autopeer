@@ -16,14 +16,17 @@ const store = useAutopeer()
 
 const drawerOpen = ref(false)
 
+const nodeId = computed(() => String(route.params.node))
+
 onMounted(async () => {
-  if (!store.currentUser.value) await store.bootstrap()
+  // Reaching this page from the landing page leaves currentUser set, so
+  // bootstrap would be skipped and the statuses would still cover every node.
+  await store.loadStatus(nodeId.value)
+  if (!store.currentUser.value) await store.bootstrap(nodeId.value)
 })
 
-const node = computed(() => store.nodes.value.find((n) => n.id === route.params.node))
-const nodeSessions = computed(() =>
-  store.sessions.value.filter((s) => s.node.id === route.params.node),
-)
+const node = computed(() => store.nodes.value.find((n) => n.id === nodeId.value))
+const nodeSessions = computed(() => store.sessions.value.filter((s) => s.node.id === nodeId.value))
 
 const startPeering = () => {
   if (!node.value) return

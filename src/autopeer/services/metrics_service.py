@@ -115,33 +115,31 @@ class MetricsService:
     def node_metrics_by_node(self) -> dict[str, NodeRuntimeMetrics]:
         return dict(self._node_metrics)
 
+    def statuses_for_node(self, node: str, asns: set[int]) -> list[PeerStatus]:
+        """Return peer status for one node only.
+
+        status_for_asn walks every node because an ASN can peer with several,
+        but a caller that already knows the node would discard all of those
+        entries. Skipping them keeps a node page proportional to its own peers.
+        """
+        return [self._status_for(node, asn) for asn in sorted(asns)]
+
     def status_for_asn(self, asn: int) -> list[PeerStatus]:
         nodes = sorted({node for node, _ in self._snapshots})
-        statuses: list[PeerStatus] = []
-        for node in nodes:
-            interface = f"dn42_{asn}"
-            protocol = f"dn42_peer_{asn}"
-            statuses.append(
-                PeerStatus(
-                    node=node,
-                    asn=asn,
-                    interface=interface,
-                    protocol=protocol,
-                    wireguard=self._wireguard_summary(
-                        self._samples_for(node, "wireguard"), interface
-                    ),
-                    bgp=self._bird_summary(self._samples_for(node, "bird"), protocol),
-                    node_metrics=self._node_summary(self._samples_for(node, "node"), interface),
-                )
-            )
-        return statuses
+        return [self._status_for(node, asn) for node in nodes]
 
-    def statuses_for_asns(self, asns: set[int]) -> list[PeerStatus]:
-        """Return peer status for every requested ASN in a single pass."""
-        statuses: list[PeerStatus] = []
-        for asn in sorted(asns):
-            statuses.extend(self.status_for_asn(asn))
-        return statuses
+    def _status_for(self, node: str, asn: int) -> PeerStatus:
+        interface = f"dn42_{asn}"
+        protocol = f"dn42_peer_{asn}"
+        return PeerStatus(
+            node=node,
+            asn=asn,
+            interface=interface,
+            protocol=protocol,
+            wireguard=self._wireguard_summary(self._samples_for(node, "wireguard"), interface),
+            bgp=self._bird_summary(self._samples_for(node, "bird"), protocol),
+            node_metrics=self._node_summary(self._samples_for(node, "node"), interface),
+        )
 
     def _samples_for(self, node: str, kind: str) -> list[dict[str, Any]]:
         snapshot = self._snapshots.get((node, kind))

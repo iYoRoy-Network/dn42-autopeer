@@ -44,19 +44,16 @@ async def list_admin_nodes(
     ]
 
 
-@router.get("/admin/peers/status")
-def admin_all_peer_status(
+@router.get("/admin/peers/status/{node}")
+def admin_node_peer_status(
+    node: str,
     principal: Principal = Depends(get_current_principal),
     peer_service: PeerService = Depends(get_peer_service),
     metrics: MetricsService = Depends(get_metrics_service),
 ):
     require_admin(principal)
-    asns = {
-        peer.asn
-        for node in peer_service.list_nodes()
-        for peer in peer_service.list_peers_for_principal(node.id, principal)
-    }
-    return metrics.statuses_for_asns(asns)
+    peers = peer_service.list_peers_for_principal(node, principal)
+    return metrics.statuses_for_node(node, {peer.asn for peer in peers})
 
 
 @router.get("/admin/peers/{asn}/status")

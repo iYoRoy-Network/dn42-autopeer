@@ -109,6 +109,37 @@ async def test_status_uses_bird_and_wireguard_cache():
 
 
 @pytest.mark.asyncio
+async def test_statuses_for_node_skips_the_other_nodes():
+    """status_for_asn fans out over every node; a node-scoped caller must not.
+
+    The per-node endpoint exists so a node page costs its own peers, not the
+    whole cluster, and so its response cannot carry another node's data.
+    """
+    config = MetricsConfig(None)
+    config.targets = lambda: [
+        MetricsTarget(node="node01", kind="bird", url="https://a.invalid"),
+        MetricsTarget(node="node02", kind="bird", url="https://b.invalid"),
+    ]
+    client = FakeMetricsClient(
+        {
+            ("node01", "bird"): [sample("dn42_peer_4242423128", 1)],
+            ("node02", "bird"): [sample("dn42_peer_4242423999", 1)],
+        }
+    )
+    service = MetricsService(config, client)
+    await service.refresh_once()
+
+    scoped = service.statuses_for_node("node01", {4242423128, 4242423999})
+    assert [(s.node, s.asn) for s in scoped] == [
+        ("node01", 4242423128),
+        ("node01", 4242423999),
+    ]
+
+    # The unscoped call still reports both nodes, so the two paths stay distinct.
+    assert {s.node for s in service.status_for_asn(4242423128)} == {"node01", "node02"}
+
+
+@pytest.mark.asyncio
 async def test_node_cache_exposes_totals():
     config = MetricsConfig(None)
     config.targets = lambda: [MetricsTarget(node="node01", kind="node", url="https://node.invalid")]

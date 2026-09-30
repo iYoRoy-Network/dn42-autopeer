@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
-from autopeer.api.routes.admin import admin_all_peer_status, get_admin_peer
+from autopeer.api.routes.admin import admin_node_peer_status, get_admin_peer
 from autopeer.core.security import Principal
 from autopeer.domain.errors import NotFoundError
 
@@ -66,32 +66,44 @@ class FakeBatchMetricsService:
     def __init__(self):
         self.calls = []
 
-    def statuses_for_asns(self, asns):
-        self.calls.append(set(asns))
+    def statuses_for_node(self, node, asns):
+        self.calls.append((node, set(asns)))
         return [{"asn": asn} for asn in sorted(asns)]
 
 
-def test_admin_all_peer_status_requires_admin():
+def test_admin_node_peer_status_requires_admin():
     metrics = FakeBatchMetricsService()
 
     with pytest.raises(HTTPException) as exc_info:
-        admin_all_peer_status(Principal(asn=4242420002), FakeListPeerService({}), metrics)
+        admin_node_peer_status("hkg02", Principal(asn=4242420002), FakeListPeerService({}), metrics)
 
     assert exc_info.value.status_code == 403
     assert metrics.calls == []
 
 
-def test_admin_all_peer_status_collects_asns_and_delegates():
+def test_admin_node_peer_status_scopes_asns_to_the_node():
     principal = Principal(asn=4242420001, role="admin")
     peers = FakeListPeerService(
         {
             "fra01": [SimpleNamespace(asn=4242420002), SimpleNamespace(asn=4242420003)],
-            "hkg01": [SimpleNamespace(asn=4242420002)],
+            "hkg02": [SimpleNamespace(asn=4242420003)],
         }
     )
     metrics = FakeBatchMetricsService()
 
-    result = admin_all_peer_status(principal, peers, metrics)
+    result = admin_node_peer_status("hkg02", principal, peers, metrics)
 
-    assert metrics.calls == [{4242420002, 4242420003}]
-    assert [item["asn"] for item in result] == [4242420002, 4242420003]
+    # Only hkg02's own ASNs, not the union across every node.
+    assert metrics.calls == [("hkg02", {4242420003})]
+    assert [item["asn"] for item in result] == [4242420003]
+
+
+def test_admin_node_peer_status_passes_an_empty_node_through():
+    """A node with no peers is a valid answer, not an error or a whole-cluster scan."""
+    principal = Principal(asn=4242420001, role="admin")
+    metrics = FakeBatchMetricsService()
+
+    result = admin_node_peer_status("fra01", principal, FakeListPeerService({"fra01": []}), metrics)
+
+    assert metrics.calls == [("fra01", set())]
+    assert result == []

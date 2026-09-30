@@ -279,11 +279,30 @@ async function loadSessions(): Promise<void> {
   sessions.value = results.flat()
 }
 
-async function loadStatus(): Promise<void> {
+async function loadStatus(node?: string): Promise<void> {
   if (!currentUser.value) return
   loadingStatus.value = true
   try {
-    statuses.value = isAdmin.value ? await api.adminAllStatus() : await api.status()
+    if (!isAdmin.value) {
+      statuses.value = await api.status()
+    } else if (node) {
+      // A node page only needs its own peers; replace rather than merge so a
+      // stale entry from a previously visited node cannot linger in the map.
+      statuses.value = await api.adminNodeStatus(node)
+    } else {
+      // The cross-node views (sessions, landing) summarise every peered node,
+      // so they still need the full picture.
+      const results = await Promise.all(
+        nodes.value.map(async (item) => {
+          try {
+            return await api.adminNodeStatus(item.id)
+          } catch {
+            return []
+          }
+        }),
+      )
+      statuses.value = results.flat()
+    }
   } catch (requestError) {
     statuses.value = []
     notice.value = (requestError as Error).message
@@ -292,14 +311,14 @@ async function loadStatus(): Promise<void> {
   }
 }
 
-async function bootstrap(): Promise<void> {
+async function bootstrap(statusNode?: string): Promise<void> {
   loading.value = true
   error.value = ''
   try {
     currentUser.value = await api.currentUser()
     nodes.value = isAdmin.value ? await api.adminNodes() : await api.nodes()
     await loadSessions()
-    await loadStatus()
+    await loadStatus(statusNode)
   } catch (requestError) {
     const err = requestError as { status?: number; message?: string }
     if (err.status === 401) {
