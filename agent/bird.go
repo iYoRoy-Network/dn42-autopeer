@@ -8,14 +8,37 @@ import (
 	"strings"
 )
 
+// birdPeerConfigPath names a peer's BIRD include file. It matches the name the
+// Jinja render produces, so both flows address one file per peer instead of two
+// that define the same protocol under different names.
+func birdPeerConfigPath(directory string, asn int, suffix string) string {
+	return filepath.Join(directory, fmt.Sprintf("dn42_%d%s.conf", asn, suffix))
+}
+
+// birdLegacyPeerConfigPath is the name the agent used before it was aligned with
+// the render flow. Those files still have to be removed: each one defines the
+// same protocol name as its replacement, and BIRD refuses to load a protocol
+// twice.
+func birdLegacyPeerConfigPath(directory string, asn int, suffix string) string {
+	return filepath.Join(directory, fmt.Sprintf("dn42_peer_%d%s.conf", asn, suffix))
+}
+
+func birdPeerSuffixes() []string {
+	return []string{"", "_v4", "_v6"}
+}
+
 func writeBirdConfigs(directory string, asn int, request PeerRequest, config Config) error {
 	if err := os.MkdirAll(directory, 0755); err != nil {
 		return err
 	}
-	for _, suffix := range []string{"", "_v4", "_v6"} {
-		path := filepath.Join(directory, fmt.Sprintf("dn42_peer_%d%s.conf", asn, suffix))
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return err
+	for _, suffix := range birdPeerSuffixes() {
+		for _, path := range []string{
+			birdPeerConfigPath(directory, asn, suffix),
+			birdLegacyPeerConfigPath(directory, asn, suffix),
+		} {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				return err
+			}
 		}
 	}
 	description := birdDescription(request.Description)
@@ -24,7 +47,7 @@ func writeBirdConfigs(directory string, asn int, request PeerRequest, config Con
 			"protocol bgp 'dn42_peer_%d' from dnpeers {\n%s%s    neighbor %s as %d;\n    ipv4 {\n        extended next hop;\n    };\n};\n",
 			asn, description, birdDirect(*request.BGP.IPv6), birdNeighbor(asn, *request.BGP.IPv6), asn,
 		)
-		return writeRootFile(filepath.Join(directory, fmt.Sprintf("dn42_peer_%d.conf", asn)), content, 0644)
+		return writeRootFile(birdPeerConfigPath(directory, asn, ""), content, 0644)
 	}
 	if request.BGP.IPv4 != nil {
 		// The dnpeers template enables both address families, so a session that
@@ -33,7 +56,7 @@ func writeBirdConfigs(directory string, asn int, request PeerRequest, config Con
 			"protocol bgp 'dn42_peer_%d_v4' from dnpeers {\n%s    neighbor %s as %d;\n    ipv6 {\n        import none;\n        export none;\n    };\n};\n",
 			asn, description, request.BGP.IPv4.Neighbor, asn,
 		)
-		if err := writeRootFile(filepath.Join(directory, fmt.Sprintf("dn42_peer_%d_v4.conf", asn)), content, 0644); err != nil {
+		if err := writeRootFile(birdPeerConfigPath(directory, asn, "_v4"), content, 0644); err != nil {
 			return err
 		}
 	}
@@ -43,7 +66,7 @@ func writeBirdConfigs(directory string, asn int, request PeerRequest, config Con
 			"protocol bgp 'dn42_peer_%d_v6' from dnpeers {\n%s%s    neighbor %s as %d;\n    ipv4 {\n        import none;\n        export none;\n    };\n};\n",
 			asn, description, birdDirect(*request.BGP.IPv6), birdNeighbor(asn, *request.BGP.IPv6), asn,
 		)
-		return writeRootFile(filepath.Join(directory, fmt.Sprintf("dn42_peer_%d_v6.conf", asn)), content, 0644)
+		return writeRootFile(birdPeerConfigPath(directory, asn, "_v6"), content, 0644)
 	}
 	return nil
 }
