@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { EditOutlined, DeleteOutlined } from '@ant-design/icons-vue'
 import { useAutopeer } from '../store'
-import { formatBytes, formatHandshake, nodeTitle } from '../common/helper'
+import { formatBytes, formatHandshake, nodeTitle, peerTransport } from '../common/helper'
 
 const { t } = useI18n()
 const store = useAutopeer()
@@ -17,8 +17,6 @@ const emit = defineEmits<{
 
 const session = computed(() => store.activeSession.value)
 const status = computed(() => (session.value ? store.statusForSession(session.value) : undefined))
-
-const transportLabel = (mode?: string): string => (mode ? mode.replaceAll('_', ' ') : '—')
 
 const bgpLabel = computed(() => {
   const up = status.value?.bgp?.up
@@ -48,10 +46,15 @@ const bgpLabel = computed(() => {
         </a-descriptions-item>
         <a-descriptions-item :label="t('peer.mtu')">{{ session.peer.mtu }}</a-descriptions-item>
         <a-descriptions-item :label="t('peer.transport')">
-          {{ transportLabel(session.peer.bgp_transport?.mode) }}
+          {{ t(peerTransport(session.peer)) }}
         </a-descriptions-item>
         <a-descriptions-item :label="t('peer.remoteAddress')">
-          <span class="mono">{{ session.peer.bgp_transport?.remote_address }}</span>
+          <template v-if="session.peer.bgp?.sessions?.length">
+            <div v-for="neighbor in session.peer.bgp.sessions" :key="neighbor.name" class="mono">
+              {{ neighbor.neighbor }}
+            </div>
+          </template>
+          <span v-else class="mono">{{ session.peer.bgp_transport?.remote_address }}</span>
         </a-descriptions-item>
       </a-descriptions>
 

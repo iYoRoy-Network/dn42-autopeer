@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import type { WireGuardSummary } from './packetHandler'
+import type { PeerResponse, WireGuardSummary } from './packetHandler'
 
 export const formatBytes = (value?: number | string | null): string => {
   if (value === undefined || value === null) return '—'
@@ -44,6 +44,13 @@ export const formatHandshake = (
     return `${Math.round(numeric / 86400)} ${t?.('time.days') ?? 'days'}`
   }
   return formatEpoch(status?.wireguard?.latest_handshake_seconds)
+}
+
+export const peerTransport = (peer: PeerResponse): string => {
+  if (peer.bgp?.sessions && peer.bgp.sessions.length > 1) return 'session.independent'
+  if (peer.bgp?.mp_bgp || peer.session_mode?.startsWith('mp_bgp')) return 'wizard.mpBgp'
+  return peer.bgp_transport?.mode === 'ipv6_link_local' ? 'wizard.linkLocal'
+    : peer.bgp_transport?.mode === 'ipv6' ? 'wizard.ipv6' : 'wizard.ipv4'
 }
 
 export const nodeTitle = (node: { name: string; peering?: { display_name?: string | null } | null }): string =>

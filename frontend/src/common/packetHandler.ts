@@ -130,7 +130,9 @@ export interface PeerResponse {
   address_families: ('ipv4' | 'ipv6')[]
   extended_next_hop: boolean
   session_mode?: string | null
-  bgp: Record<string, unknown>
+  bgp: Record<string, unknown> & {
+    sessions?: { name: string; neighbor: string; transport: BgpTransport['mode'] }[]
+  }
   connection_info?: PeerConnectionInfo | null
   managed_schema: string
 }

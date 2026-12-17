@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { EyeOutlined, EditOutlined, DeleteOutlined } from '@ant-design/icons-vue'
 import type { Session } from '../common/packetHandler'
-import { formatBytes, nodeTitle } from '../common/helper'
+import { formatBytes, nodeTitle, peerTransport } from '../common/helper'
 import { useAutopeer } from '../store'
 
 const { t } = useI18n()
@@ -19,8 +19,6 @@ const emit = defineEmits<{
   edit: [session: Session]
   remove: [session: Session]
 }>()
-
-const transportLabel = (mode?: string): string => (mode ? mode.replaceAll('_', ' ') : '—')
 
 const bgpState = (session: Session): 'established' | 'down' | 'unavailable' => {
   const bgp = store.statusForSession(session)?.bgp
@@ -69,7 +67,7 @@ const columns = computed<any[]>(() => [
 
       <template v-else-if="column.key === 'type'">
         <div class="cell-type">
-          <a-tag>{{ transportLabel(record.peer.bgp_transport?.mode) }}</a-tag>
+          <a-tag>{{ t(peerTransport(record.peer)) }}</a-tag>
           <a-tag v-for="af in record.peer.address_families" :key="af" color="blue">{{ af }}</a-tag>
         </div>
       </template>
