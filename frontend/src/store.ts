@@ -2,6 +2,7 @@ import { computed, reactive, ref } from 'vue'
 import { api, setDevAsn, DN42_AUTOPEER_ASN_MAX, DN42_AUTOPEER_ASN_MIN } from './common/packetHandler'
 import type {
   JobRecord,
+  PeerPatch,
   NodeSummary,
   PeerPayload,
   PeerResponse,
@@ -39,6 +40,8 @@ const loadingStatus = ref(false)
 const error = ref('')
 const notice = ref('')
 const pendingJob = ref<JobRecord | null>(null)
+let original: PeerPayload | null = null
+const endpointRequired = computed(() => form.mode === 'create' || !!activeSession.value?.peer.wireguard_endpoint)
 const saving = ref(false)
 const activeSession = ref<Session | null>(null)
 const wizardStep = ref(1)
@@ -88,6 +91,7 @@ function sessionsForNode(nodeId: string): Session[] {
 }
 
 function resetForm(session: Session | null = null, node: NodeSummary | null = null): void {
+  activeSession.value = session
   const peer = session?.peer
   form.mode = peer ? 'edit' : 'create'
   form.node = session?.node.id ?? node?.id ?? ''
@@ -112,6 +116,7 @@ function resetForm(session: Session | null = null, node: NodeSummary | null = nu
   form.ipv6LinkLocalAddress = (bgp.ipv6_link_local_address as string) ??
     (peer?.bgp_transport?.mode === 'ipv6_link_local' ? peer.bgp_transport.remote_address : '') ?? ''
   wizardStep.value = 1
+  original = peer ? asRequestPayload() : null
 }
 
 // Mirrors canonical_endpoint() in src/autopeer/domain/peer.py: host:port, or
@@ -184,15 +189,15 @@ function validate(step: number): string | null {
     if (asn < DN42_AUTOPEER_ASN_MIN || asn > DN42_AUTOPEER_ASN_MAX)
       return `Peer ASN must be within ${DN42_AUTOPEER_ASN_MIN}..${DN42_AUTOPEER_ASN_MAX}.`
   }
-  if (step === 2 && (!form.publicKey.trim() || !form.endpoint.trim()))
+  if (step === 2 && (!form.publicKey.trim() || (!form.endpoint.trim() && endpointRequired.value)))
     return 'WireGuard connection details are required.'
-  if (step === 2 && !isEndpoint(form.endpoint))
+  if (step === 2 && form.endpoint && !isEndpoint(form.endpoint))
     return 'The WireGuard endpoint must be a host and port, for example peer.example:22024.'
   if (step === 2 && !form.mpBgp && !form.ipv4Enabled && !form.ipv6Enabled)
     return 'Enable IPv4, IPv6, or MP-BGP.'
   if (step === 2 && form.ipv4Enabled && !form.mpBgp && ipKind(form.ipv4Address) !== 'v4')
     return 'An IPv4 address is required.'
-  if (step === 2 && form.ipv6Enabled && form.ipv6Mode === 'global' && !['v6', 'v6-link-local'].includes(ipKind(form.ipv6Address)))
+  if (step === 2 && form.ipv6Enabled && form.ipv6Mode === 'global' && ipKind(form.ipv6Address) !== 'v6')
     return 'An IPv6 address is required.'
   if (step === 2 && form.ipv6Enabled && form.ipv6Mode === 'link_local' && ipKind(form.ipv6LinkLocalAddress) !== 'v6-link-local')
     return 'An IPv6 link-local address (fe80::/10) is required.'
@@ -222,21 +227,6 @@ function setMpBgp(enabled: boolean): void {
   }
 }
 
-function remoteAddressForForm(): string {
-  if (form.mpBgp || (form.ipv6Enabled && !form.ipv4Enabled)) {
-    return form.ipv6Mode === 'global' ? form.ipv6Address : form.ipv6LinkLocalAddress
-  }
-  return form.ipv4Address
-}
-
-function sessionModelLabel(): string {
-  if (form.mpBgp) return form.ipv6Mode === 'global' ? 'IPv6 Global + MP-BGP + ENH' : 'IPv6 Link-Local + MP-BGP + ENH'
-  if (form.ipv4Enabled && form.ipv6Enabled)
-    return form.ipv6Mode === 'global' ? 'IPv6 Global + independent sessions' : 'IPv6 Link-Local + independent sessions'
-  if (form.ipv4Enabled) return 'IPv4 only'
-  return form.ipv6Mode === 'global' ? 'IPv6 Global only' : 'IPv6 Link-Local only'
-}
-
 function asRequestPayload(): PeerPayload {
   // Number(null) is 0, which the backend rejects as mtu < 576. Fall back to the
   // same default the form starts with when the field was cleared.
@@ -253,9 +243,11 @@ function asRequestPayload(): PeerPayload {
       ipv4_enabled: form.ipv4Enabled,
       ipv6_enabled: form.ipv6Enabled,
       ipv6_mode: form.ipv6Mode,
-      ipv4_address: form.ipv4Address || null,
-      ipv6_address: form.ipv6Address || null,
-      ipv6_link_local_address: form.ipv6LinkLocalAddress || null,
+      ipv4_address: form.ipv4Enabled && !form.mpBgp ? form.ipv4Address.trim() || null : null,
+      ipv6_address: form.ipv6Enabled && form.ipv6Mode === 'global'
+        ? form.ipv6Address.trim() || null : null,
+      ipv6_link_local_address: form.ipv6Enabled && form.ipv6Mode === 'link_local'
+        ? form.ipv6LinkLocalAddress.trim() || null : null,
     },
   }
 }
@@ -359,6 +351,19 @@ function watchJob(job: JobRecord): void {
   }, 1500)
 }
 
+function changedFields(value: PeerPayload): PeerPatch {
+  if (!original) return value
+  const patch: PeerPatch = {}
+  if (value.contact !== original.contact) patch.contact = value.contact
+  for (const group of ['wireguard', 'bgp'] as const) {
+    const previous = original[group]
+    const fields = Object.entries(value[group]).filter(([key, field]) =>
+      field !== Reflect.get(previous, key))
+    if (fields.length) patch[group] = Object.fromEntries(fields)
+  }
+  return patch
+}
+
 // a-input-number hands back a number (or null once cleared) even though the form
 // models the field as a string, so normalise before treating it as text.
 function formAsn(): string {
@@ -384,14 +389,16 @@ async function saveSession(): Promise<boolean> {
   try {
     const payload = asRequestPayload()
     const asn = Number(formAsn())
+    const patch = changedFields(payload)
+    if (form.mode === 'edit' && !Object.keys(patch).length) return true
     const job =
       form.mode === 'create'
         ? isAdmin.value
           ? await api.createAdminPeer(form.node, asn, payload)
           : await api.createPeer(form.node, payload)
         : isAdmin.value
-          ? await api.patchAdminPeer(form.node, asn, payload)
-          : await api.patchPeer(form.node, asn, payload)
+          ? await api.patchAdminPeer(form.node, asn, patch)
+          : await api.patchPeer(form.node, asn, patch)
     notice.value = `Queued ${job.kind.replaceAll('_', ' ')} for AS${formAsn() || currentUser.value?.asn}.`
     watchJob(job)
     return true
@@ -445,7 +452,6 @@ function openCreate(node: NodeSummary): void {
 }
 
 function openEdit(session: Session): void {
-  activeSession.value = session
   resetForm(session)
 }
 
@@ -469,6 +475,7 @@ export function useAutopeer() {
     notice,
     pendingJob,
     saving,
+    endpointRequired,
     activeSession,
     wizardStep,
     form,
@@ -492,8 +499,6 @@ export function useAutopeer() {
     previousWizardStep,
     saveSession,
     deleteSession,
-    remoteAddressForForm,
-    sessionModelLabel,
     clearError,
     clearNotice,
     logout,

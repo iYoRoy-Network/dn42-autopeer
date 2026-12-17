@@ -209,6 +209,8 @@ export interface BgpPayload {
   ipv6_link_local_address: string | null
 }
 
+export type PeerPatch = { contact?: string; wireguard?: Partial<WireGuardPayload>; bgp?: Partial<BgpPayload> }
+
 export interface PeerPayload {
   contact: string
   wireguard: WireGuardPayload
@@ -251,12 +253,12 @@ export const api = {
       `/api/v1/admin/nodes/${encodeURIComponent(node)}/peers/${encodeURIComponent(asn)}`,
       json(payload),
     ),
-  patchPeer: (node: string, asn: number | string, payload: PeerPayload) =>
+  patchPeer: (node: string, asn: number | string, payload: PeerPatch) =>
     request<JobRecord>(
       `/api/v1/nodes/${encodeURIComponent(node)}/peers/${encodeURIComponent(asn)}`,
       { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) },
     ),
-  patchAdminPeer: (node: string, asn: number | string, payload: PeerPayload) =>
+  patchAdminPeer: (node: string, asn: number | string, payload: PeerPatch) =>
     request<JobRecord>(
       `/api/v1/admin/nodes/${encodeURIComponent(node)}/peers/${encodeURIComponent(asn)}`,
       { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) },

@@ -51,7 +51,17 @@ const title = computed(() => {
 
 const cancel = () => router.push({ name: 'node', params: { node: route.params.node } })
 
-const next = () => store.nextWizardStep()
+const next = () => {
+  if (!store.nextWizardStep()) window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
+const exchange = computed(() => {
+  const { mpBgp, ipv4Enabled, ipv6Enabled, ipv6Mode } = store.form
+  if (mpBgp) return t('wizard.mpBgp')
+  if (ipv4Enabled && ipv6Enabled) return t('session.independent')
+  if (ipv4Enabled) return t('nodes.ipv4Only')
+  return ipv6Mode === 'global' ? t('wizard.globalUnicast') : t('wizard.linkLocal')
+})
 
 const back = () => {
   if (step.value > 1) store.previousWizardStep()
@@ -138,7 +148,7 @@ const peerAddress = computed(() => {
         <a-form-item :label="t('wizard.publicKey')" required>
           <a-input v-model:value="store.form.publicKey" size="large" />
         </a-form-item>
-        <a-form-item :label="t('wizard.endpoint')" required>
+        <a-form-item :label="t('wizard.endpoint')" :required="store.endpointRequired.value">
           <a-input
             v-model:value="store.form.endpoint"
             :placeholder="t('wizard.endpointPlaceholder')"
@@ -207,17 +217,17 @@ const peerAddress = computed(() => {
               <a-descriptions-item :label="t('wizard.review.node')">{{ store.form.node }}</a-descriptions-item>
               <a-descriptions-item :label="t('wizard.review.contact')">{{ store.form.contact }}</a-descriptions-item>
               <a-descriptions-item :label="t('wizard.review.endpoint')">
-                <span class="mono">{{ store.form.endpoint }}</span>
+                <span class="mono">{{ store.form.endpoint || t('peer.notConfigured') }}</span>
               </a-descriptions-item>
               <a-descriptions-item :label="t('wizard.review.publicKey')">
                 <span class="mono">{{ store.form.publicKey }}</span>
               </a-descriptions-item>
               <a-descriptions-item :label="t('wizard.review.mtu')">{{ store.form.mtu }}</a-descriptions-item>
               <a-descriptions-item :label="t('wizard.review.routeExchange')">
-                {{ store.sessionModelLabel() }}
+                {{ exchange }}
               </a-descriptions-item>
               <a-descriptions-item :label="t('wizard.review.ipv4')">
-                <span class="mono">{{ store.form.ipv4Address || t('wizard.review.notUsed') }}</span>
+                <span class="mono">{{ store.form.ipv4Enabled && !store.form.mpBgp ? store.form.ipv4Address : t('wizard.review.notUsed') }}</span>
               </a-descriptions-item>
               <a-descriptions-item :label="t('wizard.review.ipv6')">
                 <span class="mono">{{ peerAddress }}</span>
@@ -236,7 +246,7 @@ const peerAddress = computed(() => {
                 <span class="mono">{{ node?.peering?.publickey || t('peer.notConfigured') }}</span>
               </a-descriptions-item>
               <a-descriptions-item :label="t('wizard.review.listenPort')">
-                {{ t('wizard.review.assigned') }}
+                {{ isEdit ? store.activeSession.value?.peer.listen_port : t('wizard.review.assigned') }}
               </a-descriptions-item>
               <a-descriptions-item :label="t('wizard.review.localAddress')">
                 {{ t('wizard.review.generated') }}
