@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ArrowLeftOutlined, CheckOutlined } from '@ant-design/icons-vue'
+import SessionWarning from '@/components/SessionWarning.vue'
 import { useAutopeer } from '@/store'
 import { nodeTitle } from '@/common/helper'
 import { DN42_AUTOPEER_ASN_MAX, DN42_AUTOPEER_ASN_MIN } from '@/common/packetHandler'
@@ -13,11 +14,7 @@ const route = useRoute()
 const router = useRouter()
 const store = useAutopeer()
 
-// Resolve the wizard's state from the current route. Called both before and
-// after bootstrap: the form state is module-level, so it must be reset
-// synchronously on mount rather than only at the end of an async bootstrap.
-// Otherwise a slow or failed bootstrap leaves the previous visit's step number
-// and an empty form.node behind, which renders as a dead Confirm button.
+// Wait for the peer on edit routes. A failed request must never open a create form.
 const initializeForm = () => {
   const node = store.nodes.value.find((n) => n.id === route.params.node)
   const existing = route.params.asn
@@ -28,13 +25,20 @@ const initializeForm = () => {
   store.resetForm(existing || null, node || null)
 }
 
-onMounted(async () => {
-  initializeForm()
-  if (!store.currentUser.value) {
-    await store.bootstrap()
-    initializeForm()
-  }
+const ready = computed(() => {
+  const id = String(route.params.node)
+  if (store.loading.value || store.failedNodes.value.includes(id)) return false
+  if (!store.nodes.value.some(n => n.id === id)) return false
+  return !route.params.asn || store.sessionsForNode(id).some(s => String(s.peer.asn) === route.params.asn)
 })
+let initialized = false
+if (!store.currentUser.value) void store.bootstrap(String(route.params.node))
+watch(ready, available => {
+  if (available && !initialized) {
+    initializeForm()
+    initialized = true
+  }
+}, { immediate: true })
 
 const step = computed(() => store.wizardStep.value)
 const isEdit = computed(() => store.form.mode === 'edit')
@@ -93,6 +97,10 @@ const peerAddress = computed(() => {
       {{ t('wizard.back') }}
     </a-button>
 
+    <a-spin v-if="store.loading.value" />
+    <SessionWarning v-else-if="store.failedNodes.value.includes(String(route.params.node))" :node="String(route.params.node)" />
+    <a-result v-else-if="!ready" status="404" :title="t('common.notFound')" />
+    <template v-if="ready">
     <section class="heading">
       <p class="eyebrow">{{ isEdit ? t('wizard.edit') : t('wizard.new') }}</p>
       <h1>{{ title }}</h1>
@@ -264,6 +272,7 @@ const peerAddress = computed(() => {
         {{ t('wizard.confirm') }}
       </a-button>
     </div>
+    </template>
   </div>
 </template>
 

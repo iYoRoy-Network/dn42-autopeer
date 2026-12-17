@@ -13,6 +13,7 @@ const store = useAutopeer()
 
 onMounted(() => {
   if (!store.currentUser.value) store.bootstrap()
+  else store.loadStatus()
 })
 
 const stackLabel = (node: NodeSummary): string => {
@@ -77,7 +78,7 @@ const openNode = (node: NodeSummary) => {
             </a-row>
 
             <div class="node-actions">
-              <a-button type="primary" :disabled="!node.peering_enabled" @click="startPeering(node)">
+              <a-button type="primary" :disabled="!node.peering_enabled || store.loading.value || store.failedNodes.value.includes(node.id)" @click="startPeering(node)">
                 <thunderbolt-outlined />
                 {{ t('nodes.startPeering') }}
               </a-button>

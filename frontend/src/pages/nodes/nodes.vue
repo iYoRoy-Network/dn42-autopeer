@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ArrowLeftOutlined, ThunderboltOutlined } from '@ant-design/icons-vue'
+import SessionWarning from '@/components/SessionWarning.vue'
 import { useAutopeer } from '@/store'
 import { formatBytes, formatRate, nodeTitle } from '@/common/helper'
 import type { Session } from '@/common/packetHandler'
@@ -18,13 +19,12 @@ const drawerOpen = ref(false)
 
 const nodeId = computed(() => String(route.params.node))
 
-onMounted(async () => {
-  // Reaching this page from the landing page leaves currentUser set, so
-  // bootstrap would be skipped and the statuses would still cover every node.
-  await store.loadStatus(nodeId.value)
-  if (!store.currentUser.value) await store.bootstrap(nodeId.value)
+onMounted(() => {
+  if (store.currentUser.value) store.loadStatus(nodeId.value)
+  else store.bootstrap(nodeId.value)
 })
 
+const failed = computed(() => store.failedNodes.value.includes(nodeId.value))
 const node = computed(() => store.nodes.value.find((n) => n.id === nodeId.value))
 const nodeSessions = computed(() => store.sessions.value.filter((s) => s.node.id === nodeId.value))
 
@@ -47,8 +47,8 @@ const openEdit = (session: Session) => {
   })
 }
 
-const remove = (session: Session) => {
-  store.deleteSession(session)
+const remove = async (session: Session) => {
+  if (await store.deleteSession(session)) drawerOpen.value = false
 }
 </script>
 
@@ -66,7 +66,7 @@ const remove = (session: Session) => {
           <h1>{{ nodeTitle(node) }}</h1>
           <p class="subtitle">{{ node.peering?.subtitle || 'DN42 WireGuard peering node' }}</p>
         </div>
-        <a-button type="primary" :disabled="!node.peering_enabled" @click="startPeering">
+        <a-button type="primary" :disabled="!node.peering_enabled || failed || store.loading.value" @click="startPeering">
           <thunderbolt-outlined />
           {{ t('nodes.startPeering') }}
         </a-button>
@@ -101,6 +101,8 @@ const remove = (session: Session) => {
           </span>
         </template>
 
+        <SessionWarning v-if="failed" :node="node.id" />
+        <a-skeleton v-else-if="store.loading.value && !nodeSessions.length" active />
         <SessionTable
           v-if="nodeSessions.length"
           :sessions="nodeSessions"
@@ -108,13 +110,14 @@ const remove = (session: Session) => {
           @edit="openEdit"
           @remove="remove"
         />
-        <div v-else class="empty-wrap">
+        <div v-else-if="!failed && !store.loading.value" class="empty-wrap">
           <a-empty :description="t('nodes.noSessions')" />
           <p class="empty-hint">{{ t('nodes.noSessionsHint') }}</p>
         </div>
       </a-card>
     </template>
 
+    <a-skeleton v-else-if="store.loading.value" active />
     <a-result v-else status="404" :title="t('common.notFound')" />
 
     <SessionDrawer

@@ -10,7 +10,7 @@ import { useAutopeer } from '../store'
 const { t } = useI18n()
 const store = useAutopeer()
 
-const props = defineProps<{
+defineProps<{
   sessions: Session[]
   loading?: boolean
 }>()
@@ -20,6 +20,9 @@ const emit = defineEmits<{
   edit: [session: Session]
   remove: [session: Session]
 }>()
+
+const readOnly = (session: Session) =>
+  store.saving.value || store.failedNodes.value.includes(session.node.id)
 
 const bgpState = (session: Session): 'established' | 'down' | 'unavailable' => {
   const bgp = store.statusForSession(session)?.bgp
@@ -95,23 +98,27 @@ const columns = computed<any[]>(() => [
       <template v-else-if="column.key === 'actions'">
         <a-button-group size="small">
           <a-tooltip :title="t('session.view')">
-            <a-button type="primary" size="small" @click="emit('view', record)">
+            <a-button type="primary" size="small" :aria-label="t('session.view')" @click="emit('view', record)">
               <eye-outlined />
             </a-button>
           </a-tooltip>
           <a-tooltip :title="t('session.edit')">
-            <a-button size="small" @click="emit('edit', record)">
+            <a-button size="small" :aria-label="t('session.edit')" :disabled="readOnly(record)" @click="emit('edit', record)">
               <edit-outlined />
             </a-button>
           </a-tooltip>
           <a-popconfirm
             placement="bottomRight"
-            :title="t('session.deleteConfirm')"
+            :title="t('session.deleteConfirm', { node: record.node.id, asn: record.peer.asn })"
+            :disabled="readOnly(record)"
+            :ok-text="t('common.delete')"
+            :cancel-text="t('common.cancel')"
+            :ok-button-props="{ danger: true, disabled: readOnly(record) }"
             :description="t('session.deleteHint')"
             @confirm="emit('remove', record)"
           >
             <a-tooltip :title="t('session.delete')">
-              <a-button danger size="small">
+              <a-button danger size="small" :disabled="readOnly(record)" :aria-label="t('session.delete')">
                 <delete-outlined />
               </a-button>
             </a-tooltip>

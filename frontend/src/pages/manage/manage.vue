@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ReloadOutlined, PlusOutlined } from '@ant-design/icons-vue'
@@ -18,6 +18,7 @@ const activeTab = ref('all')
 
 onMounted(() => {
   if (!store.currentUser.value) store.bootstrap()
+  else store.loadStatus()
 })
 
 const nodeTabs = computed(() => {
@@ -26,6 +27,10 @@ const nodeTabs = computed(() => {
     const first = store.sessions.value.find((s) => s.node.id === id)
     return { key: id, label: first ? nodeTitle(first.node) : id }
   })
+})
+
+watch(nodeTabs, tabs => {
+  if (!tabs.some(tab => tab.key === activeTab.value)) activeTab.value = 'all'
 })
 
 const tabSessions = computed<Session[]>(() => {
@@ -46,8 +51,8 @@ const openEdit = (session: Session) => {
   })
 }
 
-const remove = (session: Session) => {
-  store.deleteSession(session)
+const remove = async (session: Session) => {
+  if (await store.deleteSession(session)) drawerOpen.value = false
 }
 </script>
 
@@ -60,7 +65,7 @@ const remove = (session: Session) => {
         <p class="subtitle">{{ t('sessions.subtitle') }}</p>
       </div>
       <div class="heading-actions">
-        <a-button :loading="store.loadingStatus.value" @click="store.loadStatus()">
+        <a-button :loading="store.loadingStatus.value || store.refreshing.value" @click="store.refreshSessions()">
           <reload-outlined />
           {{ t('common.refresh') }}
         </a-button>
@@ -100,7 +105,7 @@ const remove = (session: Session) => {
     </a-row>
 
     <div
-      v-if="!store.sessions.value.length && !store.loading.value"
+      v-if="!store.sessions.value.length && !store.loading.value && !store.failedNodes.value.length"
       class="empty-wrap"
     >
       <a-empty :description="t('sessions.empty')" />
@@ -109,7 +114,7 @@ const remove = (session: Session) => {
       </a-button>
     </div>
 
-    <a-card v-else>
+    <a-card v-else-if="store.sessions.value.length">
       <a-tabs v-model:activeKey="activeTab">
         <a-tab-pane key="all" :tab="t('sessions.allNodes')">
           <SessionTable :sessions="tabSessions" @view="openView" @edit="openEdit" @remove="remove" />

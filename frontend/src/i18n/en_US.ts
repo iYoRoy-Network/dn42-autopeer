@@ -107,7 +107,7 @@ export default {
     established: 'Established',
     down: 'Down',
     unavailable: 'Status unavailable',
-    deleteConfirm: 'Remove this peer session?',
+    deleteConfirm: 'Remove AS{asn} from {node}?',
     deleteHint: 'This queues removal of both the WireGuard and BIRD parts of this peer session.',
   },
   peer: {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { EditOutlined, DeleteOutlined } from '@ant-design/icons-vue'
 import { useAutopeer } from '../store'
@@ -18,6 +18,11 @@ const emit = defineEmits<{
 
 const session = computed(() => store.activeSession.value)
 const sync = computed(() => session.value && store.syncFor(session.value.node.id, session.value.peer.asn))
+const stale = computed(() => session.value && store.failedNodes.value.includes(session.value.node.id))
+const readOnly = computed(() => store.saving.value || !!stale.value)
+watch(session, value => {
+  if (!value && props.open) emit('update:open', false)
+})
 const status = computed(() => (session.value ? store.statusForSession(session.value) : undefined))
 
 const bgpLabel = computed(() => {
@@ -32,10 +37,12 @@ const bgpLabel = computed(() => {
   <a-drawer
     :open="props.open"
     :title="session ? `AS${session.peer.asn} · ${nodeTitle(session.node)}` : ''"
-    width="560"
+    width="min(560px, 100vw)"
     @close="emit('update:open', false)"
   >
     <template v-if="session">
+      <a-alert v-if="stale" type="warning" show-icon
+        :message="t('sync.refreshFailed', { nodes: session.node.id })" />
       <a-descriptions :column="1" bordered size="small" :title="t('peer.title')">
         <a-descriptions-item :label="t('sync.deployment')">
           <SyncTag :status="sync?.status ?? 'unknown'" />
@@ -116,16 +123,20 @@ const bgpLabel = computed(() => {
       </a-row>
 
       <div class="actions">
-        <a-button @click="emit('edit')">
+        <a-button :disabled="readOnly" @click="emit('edit')">
           <edit-outlined />
           {{ t('session.edit') }}
         </a-button>
         <a-popconfirm
-          :title="t('session.deleteConfirm')"
+          :title="t('session.deleteConfirm', { node: session.node.id, asn: session.peer.asn })"
+          :disabled="readOnly"
+          :ok-text="t('common.delete')"
+          :cancel-text="t('common.cancel')"
+          :ok-button-props="{ danger: true, disabled: readOnly }"
           :description="t('session.deleteHint')"
           @confirm="emit('remove')"
         >
-          <a-button danger>
+          <a-button danger :disabled="readOnly">
             <delete-outlined />
             {{ t('session.delete') }}
           </a-button>
