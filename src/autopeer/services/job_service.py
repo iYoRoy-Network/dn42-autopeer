@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from autopeer.db.session import JobStore
+from autopeer.db.sync import SyncStore
 from autopeer.domain.job import JobRecord
 
 
 class JobService:
-    def __init__(self, store: JobStore):
+    def __init__(self, store: SyncStore):
         self.store = store
 
     def enqueue_peer_job(

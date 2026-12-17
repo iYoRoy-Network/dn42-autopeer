@@ -1,48 +1,52 @@
 from __future__ import annotations
 
+import fcntl
 import logging
+import signal
 import threading
 import time
 
-from autopeer.db.session import JobStore
-from autopeer.domain.job import JobStatus
-from autopeer.services.peer_service import PeerService
+from autopeer.core.config import Settings, get_settings
+from autopeer.db.sync import SyncStore
+from autopeer.services.sync_service import SyncService
 
-LOGGER = logging.getLogger(__name__)
+LOG = logging.getLogger(__name__)
 
 
 class Worker:
-    """Single consumer for mutation jobs.
+    """One writer per shared SQLite queue, including during rolling restarts."""
 
-    Running exactly one worker thread is the concurrency model: user requests can
-    arrive in parallel, but config-repo writes, Ansible runs, and Git commits are
-    claimed from SQLite and executed one at a time.
-    """
+    def __init__(self, store: SyncStore, settings: Settings):
+        self.service = SyncService(settings, store)
+        self.stop_event = threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
 
-    def __init__(self, store: JobStore, peer_service: PeerService, interval_seconds: float = 1.0):
-        self.store = store
-        self.peer_service = peer_service
-        self.interval_seconds = interval_seconds
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="autopeer-worker", daemon=True)
+    def start(self):
+        self.thread.start()
 
-    def start(self) -> None:
-        self._thread.start()
+    def stop(self):
+        self.stop_event.set()
+        self.thread.join(timeout=5)
 
-    def stop(self) -> None:
-        self._stop.set()
-        self._thread.join(timeout=5)
+    def run(self):
+        with self.service.store.path.with_suffix(".worker.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.service.store.recover()
+            deadline = 0.0
+            while not self.stop_event.is_set():
+                try:
+                    periodic = time.monotonic() >= deadline
+                    self.service.tick(periodic)
+                    if periodic:
+                        deadline = time.monotonic() + self.service.settings.reconcile_seconds
+                except Exception:
+                    LOG.exception("Sync paused, retrying after 10 seconds")
+                    self.stop_event.wait(10)
+                self.stop_event.wait(1)
 
-    def _run(self) -> None:
-        while not self._stop.is_set():
-            job = self.store.claim_next()
-            if job is None:
-                time.sleep(self.interval_seconds)
-                continue
-            try:
-                self.store.update(job.id, status=JobStatus.validating)
-                result = self.peer_service.execute_peer_job(job.payload)
-                self.store.update(job.id, status=JobStatus.succeeded, result=result)
-            except Exception as exc:  # noqa: BLE001 - job runner must record arbitrary failures
-                LOGGER.exception("job failed", extra={"job_id": job.id})
-                self.store.update(job.id, status=JobStatus.failed, error=str(exc))
+
+if __name__ == "__main__":
+    settings = get_settings()
+    worker = Worker(SyncStore(settings.database_path), settings)
+    signal.signal(signal.SIGTERM, lambda *_: worker.stop_event.set())
+    worker.run()

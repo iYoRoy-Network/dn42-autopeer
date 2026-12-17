@@ -1,102 +1,114 @@
 from __future__ import annotations
 
+import fcntl
+import re
 import subprocess
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
+
+from autopeer.core.config import Settings
+
+PEER_PATH = re.compile(
+    r"ansible/host_vars/([A-Za-z0-9][A-Za-z0-9_-]*)/dn42-peers/([1-9][0-9]{0,9})\.yml"
+)
+
+
+class GitError(RuntimeError):
+    pass
 
 
 class GitClient:
-    """Small wrapper around Git commands used by the mutation worker.
+    """Only confirmed revisions enter the shared checkout. Never push its local branch."""
 
-    The backend commits only validated peer-file changes. Git remains the audit
-    log and handoff point to the existing Bird2-Configuration workflow.
-    """
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.root = settings.config_repo_path.resolve()
+        self.branch = settings.git_branch
 
-    def __init__(
-        self,
-        repo_root: Path,
-        *,
-        author_name: str,
-        author_email: str,
-        timeout: int = 120,
-    ):
-        self.repo_root = repo_root
-        self.author_name = author_name
-        self.author_email = author_email
-        self.timeout = timeout
-
-    def run(self, args: list[str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
+    def run(self, *args: str, cwd: Path | None = None, allowed=(0,)) -> str:
+        result = subprocess.run(
             ["git", *args],
-            cwd=self.repo_root,
+            cwd=cwd or self.root,
             text=True,
             capture_output=True,
-            timeout=self.timeout,
-            check=False,
+            timeout=self.settings.command_timeout_seconds,
         )
+        if result.returncode not in allowed:
+            raise GitError(f"git {args[0]} failed (exit {result.returncode})")
+        return result.stdout.rstrip("\n")
 
-    def status_porcelain(self) -> str:
-        result = self.run(["status", "--porcelain"])
-        if result.returncode != 0:
-            raise RuntimeError(result.stderr or result.stdout)
-        return result.stdout
+    def contains(self, revision: str, head: str) -> bool:
+        # A failed push can leave a detached commit that is later garbage collected.
+        if not self.run("rev-parse", "--verify", "--quiet", revision + "^{commit}", allowed=(0, 1)):
+            return False
+        return self.run("merge-base", revision, head) == revision
 
-    def pull_ff_only(self) -> str:
-        result = self.run(["pull", "--ff-only"])
-        if result.returncode != 0:
-            raise RuntimeError(result.stderr or result.stdout)
-        return result.stdout.strip()
+    def fast_forward(self, revision: str):
+        with self.settings.database_path.with_suffix(".checkout.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.run("merge", "--ff-only", revision)
 
-    def assert_clean_or_only(self, allowed_paths: list[Path], allow_dirty: bool) -> None:
-        if allow_dirty:
-            return
-        allowed = {
-            str(path.relative_to(self.repo_root))
-            for path in allowed_paths
-            if path.is_relative_to(self.repo_root)
-        }
-        dirty = []
-        for line in self.status_porcelain().splitlines():
-            path = line[3:]
-            if " -> " in path:
-                path = path.split(" -> ", 1)[1]
-            if path not in allowed:
-                dirty.append(line)
-        if dirty:
-            raise RuntimeError("config repository has unrelated dirty files: " + "; ".join(dirty))
+    def refresh(self) -> str:
+        if self.run("status", "--porcelain", "--untracked-files=all"):
+            raise GitError("config checkout must be clean")
+        head = self.run("rev-parse", "HEAD")
+        if self.settings.sync_mode == "local":
+            return head
+        if self.run("branch", "--show-current") != self.branch:
+            raise GitError("wrong branch in dedicated checkout")
+        self.run("fetch", "--no-tags", "origin", f"refs/heads/{self.branch}")
+        remote = self.run("rev-parse", "FETCH_HEAD")
+        if head != remote:
+            if not self.contains(head, remote):
+                raise GitError("checkout ahead or diverged, refusing to publish")
+            self.fast_forward(remote)
+        return remote
 
-    def add_and_commit(self, paths: list[Path], message: str) -> str | None:
-        rel_paths = [
-            str(path.relative_to(self.repo_root))
-            for path in paths
-            if path.exists() or path.parent.exists()
-        ]
-        if not rel_paths:
-            return None
-        add = self.run(["add", "--", *rel_paths])
-        if add.returncode != 0:
-            raise RuntimeError(add.stderr or add.stdout)
-        diff = self.run(["diff", "--cached", "--quiet"])
-        if diff.returncode == 0:
-            return None
-        commit = self.run(
-            [
-                "-c",
-                f"user.name={self.author_name}",
-                "-c",
-                f"user.email={self.author_email}",
-                "commit",
-                "-m",
-                message,
-            ]
+    @contextmanager
+    def checkout(self, revision: str):
+        with tempfile.TemporaryDirectory(prefix="autopeer-") as temp:
+            root = Path(temp) / "tree"
+            self.run("worktree", "add", "--detach", str(root), revision)
+            try:
+                yield root
+            finally:
+                self.run("worktree", "remove", "--force", str(root))
+
+    def commit(self, root: Path, path: Path, message: str) -> str:
+        relative = path.relative_to(root).as_posix()
+        if not PEER_PATH.fullmatch(relative):
+            raise ValueError("unexpected peer path")
+        self.run("add", "--", relative, cwd=root)
+        staged = self.run("diff", "--cached", "--name-only", cwd=root)
+        if not staged:
+            return self.run("rev-parse", "HEAD", cwd=root)
+        if staged != relative:
+            raise GitError("unexpected changes in candidate")
+        self.run(
+            "-c",
+            f"user.name={self.settings.git_author_name}",
+            "-c",
+            f"user.email={self.settings.git_author_email}",
+            "commit",
+            "-m",
+            message,
+            cwd=root,
         )
-        if commit.returncode != 0:
-            raise RuntimeError(commit.stderr or commit.stdout)
-        rev = self.run(["rev-parse", "HEAD"])
-        if rev.returncode != 0:
-            raise RuntimeError(rev.stderr or rev.stdout)
-        return rev.stdout.strip()
+        return self.run("rev-parse", "HEAD", cwd=root)
 
-    def push(self) -> None:
-        result = self.run(["push"])
-        if result.returncode != 0:
-            raise RuntimeError(result.stderr or result.stdout)
+    def publish(self, revision: str):
+        if self.settings.sync_mode == "local":
+            self.fast_forward(revision)
+        else:
+            self.run("push", "origin", f"{revision}:refs/heads/{self.branch}")
+
+    def changes(self, before: str, after: str):
+        if not self.contains(before, after):
+            raise GitError("sync cursor diverged from branch")
+        names = self.run(
+            "diff", "--no-renames", "--name-only", "-z", before, after, "--", "ansible/host_vars"
+        )
+        for name in names.split("\0"):
+            if match := PEER_PATH.fullmatch(name):
+                yield match[1], int(match[2])

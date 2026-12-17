@@ -1,15 +1,22 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
+import logging
 from contextlib import suppress
 
 from autopeer.adapters.repository import ConfigRepository
+from autopeer.db.sync import SyncStore
 
 
 class ConfigCacheService:
     """Periodically refresh the repository's in-memory configuration snapshot."""
 
-    def __init__(self, repository: ConfigRepository, *, refresh_seconds: float = 30.0):
+    def __init__(
+        self, repository: ConfigRepository, store: SyncStore, *, refresh_seconds: float = 30.0
+    ):
+        self.store = store
+        self.revision = None
         self.repository = repository
         self.refresh_seconds = refresh_seconds
         self._task: asyncio.Task[None] | None = None
@@ -27,13 +34,26 @@ class ConfigCacheService:
             await self._task
         self._task = None
 
-    async def refresh_once(self) -> None:
-        if self._refresh_lock.locked():
-            return
+    def _refresh(self):
+        with self.store.path.with_suffix(".checkout.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            revision = self.store.cursor()
+            self.repository.refresh_snapshot()
+            self.revision = revision
+
+    async def refresh_if_changed(self):
         async with self._refresh_lock:
-            await asyncio.to_thread(self.repository.refresh_snapshot)
+            if self.revision != await asyncio.to_thread(self.store.cursor):
+                await asyncio.to_thread(self._refresh)
+
+    async def refresh_once(self) -> None:
+        async with self._refresh_lock:
+            await asyncio.to_thread(self._refresh)
 
     async def _refresh_loop(self) -> None:
         while True:
             await asyncio.sleep(self.refresh_seconds)
-            await self.refresh_once()
+            try:
+                await self.refresh_once()
+            except Exception:
+                logging.exception("Keeping last good configuration snapshot")

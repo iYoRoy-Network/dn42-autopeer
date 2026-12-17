@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import cast
+
 from fastapi import Depends, HTTPException, Request, status
 
 from autopeer.core.config import Settings, get_settings
@@ -45,13 +47,14 @@ def get_current_principal(
     )
 
 
-def get_peer_service(request: Request) -> PeerService:
-    return request.app.state.peer_service
+async def get_peer_service(request: Request) -> PeerService:
+    await request.app.state.config_cache.refresh_if_changed()
+    return cast(PeerService, request.app.state.peer_service)
 
 
 def get_job_service(request: Request) -> JobService:
-    return request.app.state.job_service
+    return cast(JobService, request.app.state.job_service)
 
 
 def get_metrics_service(request: Request) -> MetricsService:
-    return request.app.state.metrics_service
+    return cast(MetricsService, request.app.state.metrics_service)

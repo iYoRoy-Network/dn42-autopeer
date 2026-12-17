@@ -9,7 +9,7 @@ from autopeer.adapters.metrics import MetricsClient, MetricsConfig
 from autopeer.api.router import router
 from autopeer.core.config import get_settings
 from autopeer.core.logging import configure_logging
-from autopeer.db.session import JobStore
+from autopeer.db.sync import SyncStore
 from autopeer.services.config_cache_service import ConfigCacheService
 from autopeer.services.job_service import JobService
 from autopeer.services.metrics_service import MetricsService
@@ -27,10 +27,10 @@ async def lifespan(app: FastAPI):
     """
     settings = get_settings()
     configure_logging(settings.log_level)
-    store = JobStore(settings.database_path)
+    store = SyncStore(settings.database_path)
     peer_service = PeerService(settings)
     config_cache = ConfigCacheService(
-        peer_service.repo, refresh_seconds=settings.config_refresh_seconds
+        peer_service.repo, store, refresh_seconds=settings.config_refresh_seconds
     )
     job_service = JobService(store)
     metrics_service = MetricsService(
@@ -39,7 +39,7 @@ async def lifespan(app: FastAPI):
         refresh_seconds=settings.metrics_refresh_seconds,
         max_concurrency=settings.metrics_max_concurrency,
     )
-    worker = Worker(store, peer_service)
+    worker = Worker(store, settings)
 
     app.state.settings = settings
     app.state.peer_service = peer_service
@@ -51,11 +51,13 @@ async def lifespan(app: FastAPI):
     config_cache.start()
     # The collector runs immediately. Exporter availability must not gate API startup.
     metrics_service.start()
-    worker.start()
+    if settings.embedded_worker:
+        worker.start()
     try:
         yield
     finally:
-        worker.stop()
+        if settings.embedded_worker:
+            worker.stop()
         await config_cache.stop()
         await metrics_service.stop()
 

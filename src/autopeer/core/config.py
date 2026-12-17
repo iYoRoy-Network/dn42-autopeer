@@ -36,17 +36,15 @@ class Settings(BaseSettings):
 
     local_inventory: str = "ansible/inventory.yml"
     production_inventory: str = "ansible/inventory.production.yml"
-    render_playbook: str = "ansible/playbooks/render.yml"
-    validate_playbook: str = "ansible/playbooks/validate.yml"
-    render_wireguard_playbook: str = "ansible/playbooks/render-wireguard.yml"
-    validate_wireguard_playbook: str = "ansible/playbooks/validate-wireguard.yml"
-    deploy_bird_playbook: str = "ansible/playbooks/deploy-bird.yml"
-    deploy_wireguard_playbook: str = "ansible/playbooks/deploy-wireguard.yml"
-    targeted_peer_playbook: Path | None = None
-
-    command_timeout_seconds: int = 600
+    sync_mode: Literal["local", "git", "deploy"] = "local"
+    git_branch: str = Field(default="dev", pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._/-]*$")
+    embedded_worker: bool = True
+    reconcile_seconds: float = Field(default=60, ge=1)
+    inspect_seconds: float = Field(default=3600, ge=60)
+    wireguard_secrets_file: Path | None = None
+    command_timeout_seconds: int = Field(default=600, ge=1)
+    # Catch stale configurations rather than silently changing deployment behavior.
     deploy_enabled: bool = False
-    targeted_deploy_enabled: bool = True
     git_push_enabled: bool = False
     git_sync_enabled: bool = False
     allow_dirty_repo: bool = False
@@ -87,18 +85,18 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_auth_settings(self) -> Settings:
-        if self.agent_enabled:
-            required = {
-                "AUTOPEER__AGENT_CA_FILE": self.agent_ca_file,
-                "AUTOPEER__AGENT_CLIENT_CERT_FILE": self.agent_client_cert_file,
-                "AUTOPEER__AGENT_CLIENT_KEY_FILE": self.agent_client_key_file,
-                "AUTOPEER__AGENT_SIGNING_PRIVATE_KEY_FILE": self.agent_signing_private_key_file,
-            }
-            missing = [
-                name for name, path in required.items() if path is None or not path.is_file()
-            ]
-            if missing:
-                raise ValueError(f"agent integration requires readable files: {', '.join(missing)}")
+        if (
+            self.agent_enabled
+            or self.deploy_enabled
+            or self.git_push_enabled
+            or self.git_sync_enabled
+            or self.allow_dirty_repo
+        ):
+            raise ValueError(
+                "Remove legacy deployment flags and set AUTOPEER__SYNC_MODE to local, git or deploy"
+            )
+        if self.app_env == "prod" and self.sync_mode == "local":
+            raise ValueError("Production requires git or deploy sync mode")
         if self.auth_mode == "oidc":
             if not self.session_secret:
                 raise ValueError("AUTOPEER__SESSION_SECRET is required when auth_mode=oidc")
@@ -113,17 +111,7 @@ class Settings(BaseSettings):
                 raise ValueError("AUTOPEER__OIDC_CLIENT_SECRET_FILE must reference a readable file")
             if self.oidc_client_secret is not None and not self.oidc_client_secret:
                 raise ValueError("AUTOPEER__OIDC_CLIENT_SECRET must not be empty")
-            return self
-        if self.auth_mode == "oidc":
-            return self
-
-    @property
-    def resolved_targeted_peer_playbook(self) -> Path:
-        if self.targeted_peer_playbook is not None:
-            return self.targeted_peer_playbook
-        # The targeted deploy playbook belongs to the config repository so it
-        # evolves with the same Ansible layout as the peer YAML it applies.
-        return self.config_repo_path / "ansible" / "playbooks" / "deploy-dn42-peer.yml"
+        return self
 
 
 @lru_cache

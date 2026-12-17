@@ -12,3 +12,7 @@ class ConflictError(AutopeerError):
 
 class ValidationError(AutopeerError):
     pass
+
+
+class PeeringDisabledError(AutopeerError):
+    pass
