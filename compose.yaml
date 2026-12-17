@@ -1,19 +1,53 @@
+x-backend: &backend
+  build: .
+  image: ghcr.io/iyoroy-network/dn42-autopeer-backend:main
+  env_file: .env
+  restart: unless-stopped
+
 services:
   api:
-    build: .
-    image: ghcr.io/iyoroy-network/dn42-autopeer-backend:main
+    <<: *backend
     ports:
       - "127.0.0.1:8082:8082"
-    env_file:
-      - .env
+    environment:
+      AUTOPEER__EMBEDDED_WORKER: "false"
+      AUTOPEER__CONFIG_REPO_PATH: /config-repo
+      AUTOPEER__DATABASE_PATH: /data/autopeer/jobs.sqlite3
     volumes:
-      # Use a dedicated clean checkout in real deployments.
-      - ../Bird2-Configuration:/config-repo
+      - type: bind
+        source: ${AUTOPEER_CHECKOUT:-./workspace/bird2-config}/ansible
+        target: /config-repo/ansible
+        read_only: true
+        bind:
+          create_host_path: false
       - ./data:/data/autopeer
-      # Public Kioubit verification key and optional metrics target configuration.
       - ./config:/config:ro
-      # Mount only dedicated deployment secrets in production.
-      - ./secrets:/run/secrets:ro
+      - ./secrets/api:/run/secrets:ro
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "autopeer.services.worker"]
+    stop_grace_period: 2m
+    healthcheck:
+      disable: true
+    environment:
+      AUTOPEER__EMBEDDED_WORKER: "false"
+      AUTOPEER__CONFIG_REPO_PATH: /config-repo
+      AUTOPEER__DATABASE_PATH: /data/autopeer/jobs.sqlite3
+      AUTOPEER__WIREGUARD_SECRETS_FILE: /run/secrets/wireguard.yml
+      AUTOPEER__AUTH_MODE: dev-header
+      AUTOPEER__OIDC_CLIENT_SECRET_FILE: ""
+      GIT_TERMINAL_PROMPT: "0"
+      ANSIBLE_HOST_KEY_CHECKING: "True"
+    volumes:
+      - type: bind
+        source: ${AUTOPEER_CHECKOUT:-./workspace/bird2-config}
+        target: /config-repo
+        bind:
+          create_host_path: false
+      - ./data:/data/autopeer
+      - ./secrets/worker:/run/secrets:ro
+      - ./secrets/ssh:/home/autopeer/.ssh:ro
 
   frontend:
     build:

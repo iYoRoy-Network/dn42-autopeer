@@ -10,3 +10,6 @@ workspace
 .env
 config/metrics-targets.yml
 frontend
+
+secrets
+*.sqlite3
