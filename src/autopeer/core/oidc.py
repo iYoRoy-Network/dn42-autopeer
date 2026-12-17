@@ -30,10 +30,10 @@ def _b64decode(value: str) -> bytes:
 
 
 def _claim_asn(value: object) -> int:
-    if isinstance(value, bool):
-        raise ValueError("OIDC dn42 claim is not a valid ASN")
     if isinstance(value, dict):
         value = value.get("asn")
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError("OIDC dn42 claim is not a valid ASN")
     if isinstance(value, str):
         value = value.strip()
         if value.upper().startswith("AS"):
@@ -114,7 +114,9 @@ class OIDCClient:
         auth = (self.client_id, self.client_secret) if self.client_secret else None
         if auth is None:
             data["client_id"] = self.client_id
-        response = client.post(endpoint, data=data, auth=auth)
+            response = client.post(endpoint, data=data)
+        else:
+            response = client.post(endpoint, data=data, auth=auth)
         logger.debug("OIDC token endpoint response: status=%s", response.status_code)
         response.raise_for_status()
         token = response.json()

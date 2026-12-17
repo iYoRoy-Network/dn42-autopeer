@@ -31,7 +31,7 @@ def _oidc_client(settings: Settings) -> OIDCClient:
 
 @router.get("/auth/login")
 def login(request: Request, settings: Settings = Depends(get_settings)) -> RedirectResponse:
-    if settings.auth_mode != "oidc":
+    if settings.auth_mode != "oidc" or not settings.oidc_redirect_uri:
         raise HTTPException(status_code=404, detail="OIDC login is disabled")
     state = OIDCClient.create_login_state()
     request.session["oidc_state"] = state["state"]
@@ -52,7 +52,7 @@ def login(request: Request, settings: Settings = Depends(get_settings)) -> Redir
 
 @router.get("/auth/callback")
 def callback(request: Request, settings: Settings = Depends(get_settings)) -> RedirectResponse:
-    if settings.auth_mode == "oidc":
+    if settings.auth_mode == "oidc" and settings.oidc_redirect_uri:
         error = request.query_params.get("error")
         state = request.query_params.get("state")
         code = request.query_params.get("code")
@@ -69,7 +69,10 @@ def callback(request: Request, settings: Settings = Depends(get_settings)) -> Re
             oidc = _oidc_client(settings)
             with httpx.Client(timeout=10) as client:
                 token = oidc.exchange(code, settings.oidc_redirect_uri, verifier, client)
-                identity = oidc.verify_id_token(token["id_token"], nonce, client)
+                id_token = token["id_token"]
+                if not isinstance(id_token, str):
+                    raise ValueError("OIDC token response has no ID token")
+                identity = oidc.verify_id_token(id_token, nonce, client)
         except Exception as exc:
             logger.warning("OIDC callback failed: %s", exc)
             raise HTTPException(status_code=401, detail="OIDC authentication failed") from exc
@@ -81,7 +84,8 @@ def callback(request: Request, settings: Settings = Depends(get_settings)) -> Re
 
 @router.post("/auth/logout", status_code=204)
 def logout(request: Request) -> None:
-    request.session.clear()
+    if "session" in request.scope:
+        request.session.clear()
 
 
 @router.get("/me")
