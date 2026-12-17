@@ -142,3 +142,21 @@ class JobStore:
             created_at=datetime.fromisoformat(row["created_at"]),
             updated_at=datetime.fromisoformat(row["updated_at"]),
         )
+
+    def recent(self, asn: int) -> list[JobRecord]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT * FROM jobs WHERE requested_by_asn=? AND
+                (status NOT IN ('failed','succeeded','superseded','saved') OR id IN
+                (SELECT id FROM jobs WHERE requested_by_asn=? ORDER BY created_at DESC LIMIT 20))
+                ORDER BY created_at DESC""",
+                (asn, asn),
+            )
+            return [self._row_to_record(row) for row in rows]
+
+    def has_queued(self) -> bool:
+        with self.connect() as conn:
+            return (
+                conn.execute("SELECT 1 FROM jobs WHERE status='queued' LIMIT 1").fetchone()
+                is not None
+            )
