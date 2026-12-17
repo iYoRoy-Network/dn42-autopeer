@@ -75,7 +75,9 @@ class NodePeeringMetadata(BaseModel):
             endpoint=endpoint,
             agent_url=agent_url,
             publickey=public_key,
-            listen_port_policy=value.get("listen_port_policy") or {},
+            listen_port_policy=NodeListenPortPolicy.model_validate(
+                value.get("listen_port_policy") or {}
+            ),
             exporters={
                 str(kind): str(url)
                 for kind, url in (value.get("exporters") or {}).items()

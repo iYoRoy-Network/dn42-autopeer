@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ipaddress
+import re
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -50,7 +52,7 @@ class ConfigRepository:
         self._inventory_nodes: list[str] = []
         self._node_summaries: dict[str, NodeSummary] = {}
         self._peer_records: dict[str, dict[int, dict[str, Any]]] = {}
-        self._dn42_sources: dict[str, dict[str, str]] = {}
+        self._dn42_sources: dict[str, dict[str, str | None]] = {}
         self._snapshot_ready = False
 
     def refresh_snapshot(self) -> None:
@@ -62,7 +64,13 @@ class ConfigRepository:
         summaries = {}
         sources = {}
         for node in inventory_nodes:
-            node_vars = load_yaml(self.node_dir(node) / "main.yml")
+            directory = self.node_dir(node)
+            current = (directory / "node.yml").is_file()
+            node_vars = load_yaml(directory / ("node.yml" if current else "main.yml"))
+            dn42 = (
+                load_yaml(directory / ("dn42.yml" if current else "bird-dn42.yml")).get("dn42")
+                or {}
+            )
             meta = node_vars.get("node") or {}
             peering = meta.get("peering") or {}
             records = {}
@@ -81,11 +89,13 @@ class ConfigRepository:
             summaries[node] = NodeSummary(
                 id=node,
                 name=meta.get("name", node),
-                peering_enabled=bool(peering.get("enabled", True)),
+                peering_enabled=peering.get("enabled") is True
+                and dn42.get("enabled", not current) is True,
                 peer_count=len(records),
-                peering=NodePeeringMetadata.from_yaml(peering),
+                peering=NodePeeringMetadata.from_yaml(
+                    peering if peering.get("enabled") is True or not current else {}
+                ),
             )
-            dn42 = load_yaml(self.node_dir(node) / "bird-dn42.yml").get("dn42") or {}
             sources[node] = {"ipv4": dn42.get("own_ip"), "ipv6": dn42.get("own_ipv6")}
         self._inventory_nodes = inventory_nodes
         self._peer_records = peer_records
@@ -155,7 +165,7 @@ class ConfigRepository:
     def read_peer(self, node: str, asn: int) -> dict[str, Any] | None:
         self.require_node(node)
         peer = self._peer_records[node].get(asn)
-        return dict(peer) if peer is not None else None
+        return deepcopy(peer) if peer is not None else None
 
     def list_peer_asns(self, node: str) -> list[int]:
         self.require_node(node)
@@ -209,6 +219,7 @@ class ConfigRepository:
     ) -> dict[str, Any]:
         metadata = self.node_metadata(node)
         port = self.allocated_listen_port(node, asn, existing)
+        local_address: str | None
         if transport.mode == BgpTransportMode.ipv6_link_local:
             local_address = "fe80::2024"
         else:
@@ -228,8 +239,7 @@ class ConfigRepository:
     def agent_peer_payload(self, node: str, asn: int, data: dict[str, Any]) -> dict[str, Any]:
         """Convert canonical peer YAML into the agent's semantic request."""
         self.require_node(node)
-        bgp = data.get("bgp") or {}
-        sessions = bgp.get("sessions") or []
+        bgp, sessions = self.normalized_sessions(data)
         payload_bgp: dict[str, Any] = {
             "mp_bgp": bgp.get("mode") == "mp_bgp",
         }
@@ -248,7 +258,7 @@ class ConfigRepository:
             "wireguard": {
                 "public_key": wireguard.get("public_key"),
                 "endpoint": wireguard.get("endpoint"),
-                "listen_port": int(wireguard.get("listen_port")),
+                "listen_port": int(wireguard["listen_port"]),
                 "mtu": int(wireguard.get("mtu", 1420)),
             },
             "bgp": payload_bgp,
@@ -359,76 +369,86 @@ class ConfigRepository:
                 result["src"] = session["source"]
         return result
 
-    def peer_to_response(self, node: str, asn: int, data: dict[str, Any]) -> PeerResponse:
-        wg = data.get("wireguard") or {}
-        bgp = data.get("bgp") or {}
-        raw_sessions = bgp.get("sessions") or []
-        if raw_sessions:
-            first = raw_sessions[0]
-            transport_mode = BgpTransportMode(first.get("transport", "ipv6_link_local"))
-            remote_address = first.get("neighbor", "fe80::")
-            if bgp.get("mode") == "mp_bgp":
-                session_mode = (
-                    BgpSessionMode.mp_bgp_ipv6_link_local
-                    if transport_mode == BgpTransportMode.ipv6_link_local
-                    else BgpSessionMode.mp_bgp_ipv6_global
+    @staticmethod
+    def normalized_sessions(data: dict[str, Any]) -> tuple[dict, list[dict]]:
+        """Read legacy files without rewriting them. Keep explicit session overrides."""
+        bgp = deepcopy(data.get("bgp") or {})
+        sessions = bgp.get("sessions") or []
+        if not sessions:
+            address = (
+                data.get("dst") or data.get("lla") or (data.get("neighbor") or {}).get("address")
+            )
+            if not address:
+                raise ValueError("missing peer neighbor")
+            ip = ipaddress.ip_address(address)
+            extended = bgp.get(
+                "extended_next_hop", (data.get("ipv4") or {}).get("extended_next_hop", False)
+            )
+            family = f"ipv{ip.version}"
+            sessions = [
+                dict(
+                    name="mp-bgp" if extended else family,
+                    neighbor=address,
+                    address_families=["ipv4", "ipv6"] if extended else [family],
+                    extended_next_hop=extended,
                 )
-            elif len(raw_sessions) == 2:
-                session_mode = (
-                    BgpSessionMode.dual_ipv6_link_local
-                    if transport_mode == BgpTransportMode.ipv6_link_local
-                    else BgpSessionMode.dual_ipv6_global
+            ]
+        for item in sessions:
+            ip = ipaddress.ip_address(item["neighbor"])
+            item.setdefault(
+                "transport",
+                "ipv6_link_local" if ip.version == 6 and ip.is_link_local else f"ipv{ip.version}",
+            )
+            if item["transport"] == "ipv6_link_local":
+                item.setdefault(
+                    "interface", data.get("wireguard", {}).get("interface", f"dn42_{data['asn']}")
+                )
+            item.setdefault(
+                "name", "mp-bgp" if len(item["address_families"]) == 2 else f"ipv{ip.version}"
+            )
+        mp = len(sessions) == 1 and set(sessions[0]["address_families"]) == {"ipv4", "ipv6"}
+        bgp.update(
+            mode="mp_bgp" if mp else "independent",
+            sessions=sessions,
+            extended_next_hop=any(
+                item.get("extended_next_hop", bgp.get("extended_next_hop", False))
+                for item in sessions
+            ),
+        )
+        return bgp, sessions
+
+    @classmethod
+    def editable_bgp(cls, data: dict[str, Any]) -> dict[str, Any]:
+        bgp, sessions = cls.normalized_sessions(data)
+        fields: dict[str, Any] = dict(
+            mp_bgp=bgp["mode"] == "mp_bgp", ipv4_enabled=False, ipv6_enabled=False
+        )
+        for item in sessions:
+            if item["transport"] == "ipv4":
+                fields.update(ipv4_enabled=True, ipv4_address=item["neighbor"])
+            elif item["transport"] == "ipv6_link_local":
+                fields.update(
+                    ipv6_enabled=True,
+                    ipv6_mode="link_local",
+                    ipv6_link_local_address=item["neighbor"],
                 )
             else:
-                session_mode = (
-                    BgpSessionMode.ipv4
-                    if transport_mode == BgpTransportMode.ipv4
-                    else BgpSessionMode.ipv6
-                )
-            families = raw_sessions[0].get("address_families", ["ipv4", "ipv6"])
-        elif data.get("lla"):
-            transport_mode = BgpTransportMode.ipv6_link_local
-            remote_address = data["lla"]
-            session_mode = (
-                BgpSessionMode.mp_bgp_ipv6_link_local
-                if bgp.get("extended_next_hop")
-                else BgpSessionMode.ipv6
-            )
-            families = ["ipv4", "ipv6"] if bgp.get("extended_next_hop") else ["ipv6"]
-        elif data.get("dst"):
-            remote_address = data["dst"]
-            transport_mode = (
-                BgpTransportMode.ipv4
-                if ipaddress.ip_address(remote_address).version == 4
-                else BgpTransportMode.ipv6
-            )
-            session_mode = (
-                BgpSessionMode.ipv4
-                if transport_mode == BgpTransportMode.ipv4
-                else BgpSessionMode.ipv6
-            )
-            families = ["ipv4"] if transport_mode == BgpTransportMode.ipv4 else ["ipv6"]
+                fields.update(ipv6_enabled=True, ipv6_mode="global", ipv6_address=item["neighbor"])
+        return fields
+
+    def peer_to_response(self, node: str, asn: int, data: dict[str, Any]) -> PeerResponse:
+        wg = data.get("wireguard") or {}
+        bgp, sessions = self.normalized_sessions(data)
+        fields = self.editable_bgp(data)
+        response_bgp = {**bgp, **fields}
+        first = sessions[0]
+        transport = BgpTransport(mode=first["transport"], remote_address=first["neighbor"])
+        families = list(dict.fromkeys(f for item in sessions for f in item["address_families"]))
+        if fields["mp_bgp"] or len(sessions) > 1:
+            prefix = "mp_bgp" if fields["mp_bgp"] else "dual"
+            session_mode = BgpSessionMode(f"{prefix}_ipv6_{fields.get('ipv6_mode', 'global')}")
         else:
-            transport_mode = BgpTransportMode.ipv6_link_local
-            remote_address = "fe80::"
-            session_mode = BgpSessionMode.ipv6
-            families = ["ipv6"]
-        transport = BgpTransport(mode=transport_mode, remote_address=remote_address)
-        response_bgp = dict(bgp)
-        response_bgp["mp_bgp"] = bool(bgp.get("mode") == "mp_bgp")
-        response_bgp["ipv4_enabled"] = response_bgp["mp_bgp"] or "ipv4" in families
-        response_bgp["ipv6_enabled"] = "ipv6" in families
-        for session in raw_sessions:
-            if session.get("name") == "ipv4":
-                response_bgp["ipv4_address"] = session.get("neighbor")
-            elif session.get("name") in {"ipv6", "mp-bgp"}:
-                if session.get("transport") == BgpTransportMode.ipv6_link_local.value:
-                    response_bgp["ipv6_mode"] = "link_local"
-                    response_bgp["ipv6_link_local_address"] = session.get("neighbor")
-                    response_bgp["ipv6_link_local_interface"] = session.get("interface")
-                else:
-                    response_bgp["ipv6_mode"] = "global"
-                    response_bgp["ipv6_address"] = session.get("neighbor")
+            session_mode = BgpSessionMode(families[0])
         return PeerResponse(
             node=node,
             asn=asn,
@@ -448,5 +468,5 @@ class ConfigRepository:
         )
 
     def _validate_node_id(self, node: str) -> None:
-        if "/" in node or ".." in node or not node:
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", node):
             raise ValueError("invalid node id")

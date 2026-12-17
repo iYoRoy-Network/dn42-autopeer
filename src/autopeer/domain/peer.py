@@ -292,8 +292,11 @@ class BgpCreate(BaseModel):
         address = ipaddress.ip_address(value)
         if address.version != version:
             raise ValueError(f"{field_name} has the wrong address family")
-        if require_global and (address.is_link_local or not address.is_global):
-            raise ValueError("ipv6_address must be a global unicast address")
+        if require_global and (
+            address.is_multicast
+            or not (address.is_global or address in ipaddress.ip_network("fd00::/8"))
+        ):
+            raise ValueError("ipv6_address must be a global unicast or DN42 ULA address")
         if require_link_local and not address.is_link_local:
             raise ValueError("ipv6_link_local_address must be link-local")
 
