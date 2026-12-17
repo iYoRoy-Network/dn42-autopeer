@@ -168,6 +168,9 @@ export type JobStatus =
   | 'running'
   | 'validating'
   | 'committing'
+  | 'saved'
+  | 'retrying'
+  | 'superseded'
   | 'applying'
   | 'succeeded'
   | 'failed'
@@ -179,11 +182,25 @@ export interface JobRecord {
   requested_by_asn: number
   node?: string | null
   peer_asn?: number | null
-  payload: Record<string, unknown>
+  payload?: Record<string, unknown>
   result: Record<string, unknown>
   error?: string | null
   created_at: string
   updated_at: string
+}
+
+export interface SyncState {
+  node: string
+  asn: number
+  desired_revision: string
+  applied_revision: string | null
+  desired_state: 'present' | 'absent'
+  status: 'pending' | 'applying' | 'retrying' | 'synced' | 'saved'
+  next_retry_at: number | null
+  attempts: number
+  last_verified_at: number | null
+  last_error: string | null
+  job_id: string | null
 }
 
 export interface Session {
@@ -244,6 +261,10 @@ export const api = {
   adminNodeStatus: (node: string) =>
     request<PeerStatus[]>(`/api/v1/admin/peers/status/${encodeURIComponent(node)}`),
 
+  jobs: () => request<JobRecord[]>('/api/v1/jobs'),
+  sync: () => request<SyncState[]>('/api/v1/sync'),
+  retry: (node: string, asn: number) =>
+    request(`/api/v1/sync/${encodeURIComponent(node)}/${asn}/retry`, { method: 'POST' }),
   job: (jobId: string) => request<JobRecord>(`/api/v1/jobs/${encodeURIComponent(jobId)}`),
 
   createPeer: (node: string, payload: PeerPayload) =>

@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { EyeOutlined, EditOutlined, DeleteOutlined } from '@ant-design/icons-vue'
 import type { Session } from '../common/packetHandler'
 import { formatBytes, nodeTitle, peerTransport } from '../common/helper'
+import SyncTag from './SyncTag.vue'
 import { useAutopeer } from '../store'
 
 const { t } = useI18n()
@@ -31,6 +32,7 @@ const columns = computed<any[]>(() => [
   { title: t('session.node'), key: 'node', dataIndex: 'node' },
   { title: t('session.asn'), key: 'asn', dataIndex: 'asn' },
   { title: t('session.type'), key: 'type', dataIndex: 'type' },
+  { title: t('sync.deployment'), key: 'sync' },
   { title: t('session.status'), key: 'status', dataIndex: 'status', align: 'center' },
   { title: '↓ / ↑', key: 'traffic', dataIndex: 'traffic' },
   { title: t('session.actions'), key: 'actions', dataIndex: 'actions', align: 'right' },
@@ -72,6 +74,9 @@ const columns = computed<any[]>(() => [
         </div>
       </template>
 
+      <template v-else-if="column.key === 'sync'">
+        <SyncTag :status="store.syncFor(record.node.id, record.peer.asn)?.status ?? 'unknown'" />
+      </template>
       <template v-else-if="column.key === 'status'">
         <a-tag v-if="bgpState(record) === 'established'" color="green">
           {{ t('session.established') }}

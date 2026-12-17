@@ -3,7 +3,8 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { EditOutlined, DeleteOutlined } from '@ant-design/icons-vue'
 import { useAutopeer } from '../store'
-import { formatBytes, formatHandshake, nodeTitle, peerTransport } from '../common/helper'
+import SyncTag from './SyncTag.vue'
+import { formatEpoch, formatBytes, formatHandshake, nodeTitle, peerTransport } from '../common/helper'
 
 const { t } = useI18n()
 const store = useAutopeer()
@@ -16,6 +17,7 @@ const emit = defineEmits<{
 }>()
 
 const session = computed(() => store.activeSession.value)
+const sync = computed(() => session.value && store.syncFor(session.value.node.id, session.value.peer.asn))
 const status = computed(() => (session.value ? store.statusForSession(session.value) : undefined))
 
 const bgpLabel = computed(() => {
@@ -35,6 +37,17 @@ const bgpLabel = computed(() => {
   >
     <template v-if="session">
       <a-descriptions :column="1" bordered size="small" :title="t('peer.title')">
+        <a-descriptions-item :label="t('sync.deployment')">
+          <SyncTag :status="sync?.status ?? 'unknown'" />
+          <template v-if="sync">
+            <code class="mono" :title="sync.desired_revision">{{ sync.desired_revision.slice(0, 8) }}</code>
+            <div v-if="sync.last_verified_at">
+              {{ t('sync.lastVerified') }} · {{ formatEpoch(sync.last_verified_at) }}
+              <code v-if="sync.applied_revision" class="mono">{{ sync.applied_revision.slice(0, 8) }}</code>
+            </div>
+            <div v-if="sync.last_error">{{ sync.last_error }}</div>
+          </template>
+        </a-descriptions-item>
         <a-descriptions-item :label="t('peer.contact')">
           {{ session.peer.description || '—' }}
         </a-descriptions-item>
