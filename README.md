@@ -13,13 +13,46 @@ Python/FastAPI control-plane API for DN42 autopeering backed by the existing
   address, address-family request, and extended-next-hop.
 - WireGuard preshared keys are deliberately out of scope for this MVP until their lifecycle,
   encryption, and rotation policy are designed.
-- The backend writes canonical YAML, updates git, runs Ansible render/validate, and optionally
-  deploys through the playbooks stored in the Bird2-Configuration repo.
+- Peer configuration is stored in Git as canonical YAML. Existing `lla`, `src`/`dst`, and
+  `bgp.sessions` formats remain readable, while mutations write explicit sessions.
+- The worker validates an isolated Git revision, publishes it, records the desired revision, and
+  optionally applies it through the single-peer playbooks in Bird2-Configuration.
 - Metrics are fetched periodically by a bounded background collector, kept in process memory, and
   parsed from exporter `/metrics` endpoints with `prometheus-client`; Prometheus is not required for
   the MVP.
 
-## Current important limitations
+## Synchronization model
+
+`AUTOPEER__SYNC_MODE` selects one of three behaviours.
+
+| Mode | Behaviour |
+|---|---|
+| `local` | Validate and commit into the local config checkout. Suitable for development. |
+| `git` | Push the validated commit to `origin/<branch>` and record the confirmed revision. |
+| `deploy` | Push, then run `ansible/playbooks/deploy-dn42-peer.yml` for each changed Peer and verify the result. |
+
+Every mutation is prepared in a detached Git worktree. A failed validation or push leaves the
+shared checkout at its last confirmed revision. SQLite stores the job record, Git cursor, desired
+revision, applied revision, retry schedule, and verification state. On first startup the worker
+records the current Git commit as a baseline, so existing Peers are not mass-deployed.
+
+In deploy mode the worker accepts a successful play only with a receipt matching the target
+node, ASN and desired state. Keep the validation and deployment playbooks, their peer inspection
+and receipt tasks, and the WireGuard deployment helper together in the config revision used by
+the worker. Inspection compares the live files, WireGuard device, peer public key and listen
+port, and the loaded BIRD protocol names. The worker retries failed verification. If the live
+key or port differs while the file still matches, the next apply can restart the affected
+interface. BGP establishment is reported separately in the frontend.
+
+Automatic synchronization is scoped to `ansible/host_vars/<node>/dn42-peers/<asn>.yml`. Manual
+changes to those Peer files are discovered from Git and follow the same deployment flow. Changes to
+shared templates, node metadata, intra links, and IANA configuration continue through the normal
+operator deployment workflow.
+
+The Go agent source remains in `agent/` as legacy code during the migration period. The backend no
+longer sends deployments to agents. Legacy deployment settings such as `DEPLOY_ENABLED`,
+`GIT_PUSH_ENABLED`, `GIT_SYNC_ENABLED`, and `ALLOW_DIRTY_REPO` now cause startup validation to fail
+so stale environments cannot silently select a different deployment path.
 
 The current `Bird2-Configuration` layout stores peer files under `host_vars/<node>/dn42-peers/`.
 Ansible recursively loads host var subdirectories, so these peer YAML files also leak keys like
@@ -27,16 +60,6 @@ Ansible recursively loads host var subdirectories, so these peer YAML files also
 because `ansible/tasks/load-dn42-peers.yml` aggregates them into `dn42.peers`, but this is a known
 configuration limitation. The backend therefore never reads host state through `ansible-inventory`;
 it parses the YAML files directly and only writes the fixed `dn42-peers/<asn>.yml` path.
-
-The current deployment flow can either use the legacy targeted peer playbook or the new agent-backed flow. The Go agent reads the node-local WireGuard private key and local BGP addresses from its own environment. `AUTOPEER_AGENT_WIREGUARD_PRIVATE_KEY` is the base64 private-key value itself; it is never sent in the deployment request:
-
-```text
-AUTOPEER_AGENT_WIREGUARD_PRIVATE_KEY=<base64-private-key>
-AUTOPEER_AGENT_OWN_V4=172.20.234.225
-AUTOPEER_AGENT_OWN_V6=fd18:3e15:61d0::1
-```
-
-Those values are never sent in the deployment request. The backend request only contains the remote peer data and session mode.
 
 ## Repository layout
 
@@ -64,10 +87,17 @@ The layout and visual style are inspired by the iEdon-Net Auto Peering frontend 
 Run both services with Docker Compose:
 
 ```bash
+git clone <bird2-conf-dev-url> workspace/bird2-config
 docker compose up --build
 ```
 
-The backend image can also run independently after mounting a writable config repository and data directory:
+Compose runs the API and worker as separate containers. The API mounts only
+`${AUTOPEER_CHECKOUT}/ansible` read-only for configuration queries and the shared SQLite database.
+The worker mounts the full clean checkout, deployment secrets, and SSH directory. Configure
+`AUTOPEER_CHECKOUT` in `.env` when the checkout lives elsewhere.
+
+The backend image can also run independently with an embedded worker after mounting a writable
+config repository and data directory:
 
 ```bash
 docker build -t iyoroynet-autopeer .
@@ -87,7 +117,7 @@ or commits to the repository:
 sudo chown -R 10001:10001 /path/to/Bird2-Configuration
 ```
 
-The same uid needs to own any SSH key used when `AUTOPEER__GIT_PUSH_ENABLED=true`.
+The same uid needs to own any SSH key used when `AUTOPEER__SYNC_MODE` is `git` or `deploy`.
 
 GitHub Actions runs backend checks, frontend builds, and Go agent tests for pull requests. Pushes to `main`
 and `v*` tags also publish two GHCR images:
@@ -103,6 +133,23 @@ through your own reverse proxy to the backend service. For local frontend-only d
 `http://localhost:8082`.
 
 ## Development
+
+### Local regression tests
+
+Run `python -m pytest tests/unit` with the development dependencies installed. Two optional
+integration suites use local fixtures. The browser tests require Python Playwright, a Chromium
+executable and a fresh frontend build. The configuration tests require `ansible-playbook`,
+`bird` and `wg-quick` on PATH and a compatible bird2-conf-dev checkout. They use a temporary
+copy of the Ansible files, placeholder keys, and simulated runtime command output.
+
+```bash
+npm --prefix frontend run typecheck
+npm --prefix frontend run build -- --mode production
+AUTOPEER_TEST_CHROMIUM=/path/to/chromium python -m pytest tests/integration/test_frontend.py
+AUTOPEER_TEST_BIRD_REPO=../bird2-conf-dev python -m pytest tests/integration/test_bird_contract.py
+```
+
+### Local server
 
 Recommended local setup with `uv`:
 
@@ -154,10 +201,12 @@ All settings use the `AUTOPEER__` prefix and `__` nested delimiter.
 |---|---:|---|
 | `AUTOPEER__CONFIG_REPO_PATH` | `/config-repo` | Dedicated Bird2-Configuration checkout |
 | `AUTOPEER__DATABASE_PATH` | `/data/autopeer/jobs.sqlite3` | SQLite job store |
-| `AUTOPEER__DEPLOY_ENABLED` | `false` | Actually run production deploy playbooks |
-| `AUTOPEER__GIT_PUSH_ENABLED` | `false` | Push commits after successful validation |
-| `AUTOPEER__GIT_SYNC_ENABLED` | `false` | Run `git pull --ff-only` before a mutation job |
-| `AUTOPEER__ALLOW_DIRTY_REPO` | `false` | Permit committing in a dirty config checkout |
+| `AUTOPEER__SYNC_MODE` | `local` | `local`, `git`, or `deploy`; production requires `git` or `deploy` |
+| `AUTOPEER__GIT_BRANCH` | `dev` | Branch fetched from and pushed to `origin` |
+| `AUTOPEER__EMBEDDED_WORKER` | `true` | Run the worker inside the API process; Compose disables this |
+| `AUTOPEER__RECONCILE_SECONDS` | `60` | Interval for Git reconciliation and drift discovery |
+| `AUTOPEER__INSPECT_SECONDS` | `3600` | Interval for verifying an already deployed Peer |
+| `AUTOPEER__WIREGUARD_SECRETS_FILE` | unset | Worker-only WireGuard secrets file for deployment |
 | `AUTOPEER__GIT_AUTHOR_NAME` | `Autopeer Bot` | Commit author name for automated changes |
 | `AUTOPEER__GIT_AUTHOR_EMAIL` | `autopeer@localhost` | Commit author email for automated changes |
 | `AUTOPEER__AUTH_MODE` | `dev-header` | `dev-header` locally, `oidc` in production |
@@ -169,12 +218,6 @@ All settings use the `AUTOPEER__` prefix and `__` nested delimiter.
 | `AUTOPEER__OIDC_REDIRECT_URI` | unset | Exact callback URL registered with the provider |
 | `AUTOPEER__ADMIN_ASNS` | empty | Comma-separated admin ASN allowlist, for example `4242422024,4242423128` |
 | `AUTOPEER__METRICS_TARGETS_FILE` | unset | YAML map of exporter URLs |
-| `AUTOPEER__AGENT_ENABLED` | `false` | Send peer deployments to node agents instead of targeted Ansible |
-| `AUTOPEER__AGENT_CA_FILE` | unset | CA bundle used to verify node-agent certificates |
-| `AUTOPEER__AGENT_CLIENT_CERT_FILE` | unset | Backend mTLS client certificate |
-| `AUTOPEER__AGENT_CLIENT_KEY_FILE` | unset | Backend mTLS client private key |
-| `AUTOPEER__AGENT_SIGNING_PRIVATE_KEY_FILE` | unset | Ed25519 key used for request signatures |
-| `AUTOPEER__AGENT_TIMEOUT_SECONDS` | `15` | Agent request timeout |
 
 `config/kioubit-public-key.pem` contains the Kioubit public verification key from their example.
 It is public material, not a private credential. Configure `AUTOPEER__KIOUBIT_DOMAIN` with the
@@ -204,7 +247,10 @@ nodes:
 - `GET /api/v1/nodes/{node}/peers` current user's peers on a node
 - `POST /api/v1/nodes/{node}/peers` create current ASN peer
 - `GET/PATCH/DELETE /api/v1/nodes/{node}/peers/{asn}` read/update/delete peer
+- `GET /api/v1/jobs` recent jobs owned by the current principal
 - `GET /api/v1/jobs/{job_id}` job status
+- `GET /api/v1/sync` Peer synchronization states visible to the current principal
+- `POST /api/v1/sync/{node}/{asn}/retry` schedule an immediate retry for a failed deployment
 - `GET /api/v1/me/peers/status` exporter-derived peer status for current ASN
 
 Mutating endpoints enqueue jobs; they do not run Ansible in the HTTP request path.
