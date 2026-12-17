@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections import defaultdict
 from contextlib import suppress
 from dataclasses import dataclass
@@ -55,7 +56,10 @@ class MetricsService:
 
     async def _refresh_loop(self) -> None:
         while True:
-            await self.refresh_once()
+            try:
+                await self.refresh_once()
+            except Exception:
+                logging.exception("Metrics refresh failed, retrying on the next interval")
             await asyncio.sleep(self.refresh_seconds)
 
     async def refresh_once(self) -> None:

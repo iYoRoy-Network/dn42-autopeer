@@ -25,7 +25,7 @@ class MetricsConfig:
         self.repository = repository
 
     def targets(self) -> list[MetricsTarget]:
-        data = {}
+        data: dict[str, Any] = {}
         if self.path is not None and self.path.exists():
             data = yaml.safe_load(self.path.read_text(encoding="utf-8")) or {}
         if self.repository is not None:

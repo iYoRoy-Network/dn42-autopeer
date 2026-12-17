@@ -49,7 +49,7 @@ async def lifespan(app: FastAPI):
     app.state.worker = worker
     await config_cache.refresh_once()
     config_cache.start()
-    await metrics_service.refresh_once()
+    # The collector runs immediately. Exporter availability must not gate API startup.
     metrics_service.start()
     worker.start()
     try:
