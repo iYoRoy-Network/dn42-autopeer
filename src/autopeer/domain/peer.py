@@ -45,7 +45,10 @@ def allocate_listen_port(
 ) -> int:
     """Select a stable ASN port or the first free port in a configured pool."""
     if mode == ListenPortMode.asn_suffix:
-        return validate_listen_port(listen_port_for_asn(asn))
+        port = validate_listen_port(listen_port_for_asn(asn))
+        if port in (used_ports or set()):
+            raise ValueError(f"listen port {port} is already allocated")
+        return port
     if port_min is None or port_max is None:
         raise ValueError("range listen-port mode requires min and max")
     validate_listen_port(port_min)
@@ -145,6 +148,8 @@ def validate_description(value: str | None) -> str | None:
     if value is None:
         return None
     _reject_control_chars(value, "description")
+    if any(marker in value for marker in ("{{", "{%", "{#")):
+        raise ValueError("description cannot contain template expressions")
     if len(value) > DESCRIPTION_MAX_LENGTH:
         raise ValueError(f"description must be at most {DESCRIPTION_MAX_LENGTH} characters")
     return value
