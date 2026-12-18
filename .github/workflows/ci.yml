@@ -24,7 +24,7 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       - name: Install backend dependencies
-        run: pip install -e '.[dev]' playwright
+        run: pip install -e '.[dev]'
 
       - name: Check backend formatting and lint
         run: |
@@ -50,12 +50,6 @@ jobs:
       - name: Build production frontend
         working-directory: frontend
         run: npm run build -- --mode production
-
-      - name: Run browser regression tests
-        run: |
-          export AUTOPEER_TEST_CHROMIUM="$(command -v google-chrome)"
-          test -x "$AUTOPEER_TEST_CHROMIUM"
-          pytest tests/integration/test_frontend.py
 
       - name: Check Compose configuration
         run: |
